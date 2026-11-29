@@ -1,0 +1,90 @@
+schema_version = 4
+
+[tools]
+optional = []
+
+[providers.models.llamacpp.local]
+uri = "http://127.0.0.1:8082/v1"
+model = "qwen3-1.7b"
+think = false
+timeout_secs = 900
+context_window = 4096
+
+[agents.jetson]
+enabled = true
+model_provider = "llamacpp.local"
+risk_profile = "default"
+runtime_profile = "default"
+
+[risk_profiles]
+
+[risk_profiles.default]
+auto_approve = ["file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search", "image_info", "weather", "tool_search", "browser_open"]
+firejail_args = []
+workspace_only = true
+allowed_tools = []
+allowed_roots = []
+always_ask = []
+forbidden_paths = ["/etc", "/root", "/home", "/usr", "/bin", "/sbin", "/lib", "/opt", "/boot", "/dev", "/proc", "/sys", "/var", "/tmp", "~/.ssh", "~/.gnupg", "~/.aws", "~/.config"]
+allowed_commands = ["git", "npm", "cargo", "ls", "cat", "grep", "find", "echo", "pwd", "wc", "head", "tail", "date", "df", "du", "uname", "uptime", "hostname", "python", "python3", "pip", "node", "free"]
+require_approval_for_medium_risk = true
+excluded_tools = ["content_search", "file_edit", "file_read", "file_write", "git_operations", "glob_search", "memory_forget", "memory_recall", "memory_store", "shell", "web_fetch"]
+block_high_risk_commands = true
+level = "supervised"
+shell_env_passthrough = []
+
+[risk_profiles.default.delegation_policy]
+mode = "forbidden"
+
+[runtime_profiles]
+
+[runtime_profiles.default]
+max_cost_per_day_cents = 500
+tool_filter_groups = []
+strict_tool_parsing = false
+agentic = false
+shell_timeout_secs = 60
+max_tool_iterations = 0
+max_actions_per_hour = 20
+deferred_builtin_tools = true
+max_delegation_depth = 0
+tool_call_dedup_exempt = []
+
+[runtime_profiles.default.context_compression]
+tool_result_retrim_chars = 2000
+protect_first_n = 3
+enabled = false
+tool_result_trim_exempt = []
+summary_max_chars = 4000
+timeout_secs = 60
+threshold_ratio = 0.5
+max_passes = 3
+source_max_chars = 50000
+summary_provider = ""
+protect_last_n = 4
+identifier_policy = "strict"
+
+[runtime_profiles.default.eval]
+max_retries = 1
+enabled = false
+min_quality_score = 0.5
+
+[runtime_profiles.default.thinking]
+default_level = "medium"
+display = "off"
+native_thinking = false
+
+[runtime_profiles.default.history_pruning]
+max_tokens = 8192
+keep_recent = 4
+enabled = false
+collapse_tool_results = true
+
+[runtime_profiles.default.tool_receipts]
+enabled = false
+show_in_response = false
+inject_system_prompt = true
+
+[skills]
+prompt_injection_mode = "compact"
+

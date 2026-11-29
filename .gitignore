@@ -1,0 +1,14 @@
+# build output
+.pio/
+build-jetson/
+__pycache__/
+*.pyc
+
+# local settings (your Jetson's address, user, time zone)
+config.local.json
+local.env
+
+# secrets: never commit these
+token
+*.token
+.env

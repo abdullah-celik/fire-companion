@@ -1,0 +1,238 @@
+# fire-companion
+
+A pocket voice remote built from an **M5Stack Fire** and a **Jetson Nano 4GB**,
+running entirely on your own network with no cloud services.
+
+- **Hold A** on the Fire and speak a note. The Jetson transcribes it and files it
+  as a **note**, a **task** or a **reminder** ("remind me at 3 to call the bank").
+- **Hold C** and ask a question. The answer appears on the Fire's screen a few
+  seconds later.
+- **Press B** to see your open tasks or dismiss a message.
+- **Reminders** go off on the Fire at the right time: it flashes amber and shows
+  the text, waking itself from deep sleep to do it.
+- **Alerts:** any script on your network can push a message to the Fire
+  ("backup finished").
+- **Notes** end up as Markdown files, one per day, and on a small web page.
+
+> Status: a working prototype. Recording, transcription, filing, questions,
+> alerts and the web page are tested on real hardware. Reminders firing and
+> battery sleep/wake are implemented but not yet tested on the device.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Fire["M5Stack Fire (ESP32)"]
+    MIC[analog mic] --> REC[record + ADPCM 4:1]
+    REC --> Q[(flash queue)]
+    Q -->|Wi-Fi, HTTP| UP
+  end
+  subgraph Jetson["Jetson Nano 4GB"]
+    UP[fire_server.py :8765] --> W[whisper.cpp base.en]
+    W -->|note| C[classify: rules + LLM] --> DB[(SQLite + daily .md)]
+    W -->|question| ZC[ZeroClaw agent] --> R[prompt_relay.py :8082] --> L[llama-server :8080<br/>Qwen3-1.7B]
+    DB --> WEB[web page]
+    N[scripts: /api/notify] --> UP
+  end
+  UP -->|sync: reminders, alerts, tasks| Fire
+```
+
+1. **Recording on the Fire.** The Fire samples its built-in mic, compresses the
+   audio 4:1 with IMA ADPCM, and saves it to flash *before* uploading. A
+   recording is deleted only after the Jetson confirms it, so nothing is lost
+   when Wi-Fi is down.
+2. **Transcription.** The Jetson converts the audio to 16 kHz WAV and
+   transcribes it with **whisper.cpp** (`base.en`).
+3. **Filing notes.** Reminder times come from plain rules ("in 10 minutes",
+   "at 3 pm", "tomorrow at 9"), because a small model is unreliable at date
+   arithmetic. The local LLM only decides *note* or *task* and writes a short
+   title.
+4. **Answering questions.** Questions go to a **ZeroClaw** agent backed by a
+   local **Qwen3-1.7B** in llama.cpp. A small relay sits in between and
+   replaces ZeroClaw's large built-in prompt with a short one (see
+   [Performance notes](#performance-notes)).
+5. **Syncing.** Every sync, the Fire fetches upcoming reminders, alerts and the
+   task list. It sets its own wake-up timers for reminders, so nothing has to
+   stay connected.
+
+## Measured on the hardware
+
+| | |
+|---|---|
+| 11 s of speech, transcribed (whisper base.en, 4 threads) | **~3–7 s** |
+| Spoken question, released button → answer on screen | **~6–15 s** |
+| Note filed after upload (in the background) | **~5–10 s** |
+| Local LLM speed (Qwen3-1.7B Q4_0, CPU) | ~13 tokens/s in, ~5 tokens/s out |
+| Jetson RAM used by everything | ~1.5 GB of 4 GB |
+
+## What the local model can and can't do
+
+Qwen3-1.7B on the Nano's CPU is a quick-answer helper, not an agent.
+
+**It's good at:** general facts up to its training data (~2024), simple maths and
+time arithmetic, cleaning up rambling speech into a to-do, small creative tasks
+(names, ideas), short explanations and advice.
+
+**It can't:** see files, run commands, browse the web, know recent events, or
+remember earlier questions. It has no tools, which keeps the prompt small enough
+for the Nano. It is usually right on facts but sometimes confidently wrong.
+Translation works best phrased as *"How do you say … in Italian?"*.
+
+For real agent work (files, web, calendar), point ZeroClaw at a cloud model with
+an API key and re-enable its tools. Transcription and note filing can stay
+local.
+
+## Hardware
+
+- **M5Stack Fire** (ESP32, 16 MB flash, PSRAM). The CoreS3 or another
+  ESP32-S3 board would work better; see below.
+- **Jetson Nano 4GB** on JetPack 4.6 (L4T R32.7). Any arm64 or x86 Linux box
+  works for the server.
+- Both on the same Wi-Fi/LAN.
+
+**Battery.** The Fire's stock ~500 mAh battery is small, and a worn one may last
+under an hour under load (measure yours with `tools/battery-test`). The firmware
+deep-sleeps between uses and keeps Wi-Fi off except to upload and sync, so real
+use should last far longer than continuous load. A 1500 mAh+ battery base is the
+biggest improvement you can make.
+
+**Microphone.** The built-in analog mic works but is noisy. An I²S digital mic
+on a Grove port would give cleaner transcripts; not yet supported in the
+firmware.
+
+## Repository layout
+
+```
+firmware/              M5Stack Fire firmware (PlatformIO, Arduino)
+  src/main.cpp           recording, flash queue, upload, sync, sleep, screens
+  src/adpcm.h            IMA ADPCM encoder (bit-identical to Python's audioop)
+server/                runs on the Jetson (Python 3.6+, standard library only)
+  fire_server.py         HTTP API, transcription, filing, Markdown, web page
+  prompt_relay.py        slims ZeroClaw's requests for a small local model
+  ensure-running.sh      starts llama-server, relay and server (cron, every 5 min)
+  install-on-jetson.sh   copies everything and installs the cron entries
+  test_classify.py       sample transcripts through the note classifier
+  test-agent.sh          times questions through ZeroClaw
+  compare-models.sh      tries another model on a side port
+tools/
+  fire-setup.py          configures the Fire over USB (Wi-Fi, server, token)
+  cross-build.sh         builds llama.cpp + whisper.cpp for the Nano
+  battery-test/          firmware that measures the Fire's battery runtime
+docs/
+  zeroclaw-config.toml   the ZeroClaw config used (tools off, local model)
+```
+
+## Setup
+
+### 1. Build the binaries for the Jetson (on an x86-64 Linux PC)
+
+JetPack 4 is too old to build or run current llama.cpp and whisper.cpp, so
+cross-compile static binaries with Zig:
+
+```bash
+tools/cross-build.sh
+scp build-jetson/out/* <user>@<jetson>:/tmp/
+ssh <user>@<jetson> 'mkdir -p ~/.local/bin && for f in llama-server whisper-cli; do strip -o ~/.local/bin/$f /tmp/$f; done'
+```
+
+### 2. Install ZeroClaw on the Jetson
+
+Use the static `aarch64-unknown-linux-musl` build from
+[zeroclaw-labs/zeroclaw releases](https://github.com/zeroclaw-labs/zeroclaw/releases)
+(the glibc build needs a newer system than JetPack 4), unpack it to `~/zeroclaw`,
+and copy [`docs/zeroclaw-config.toml`](docs/zeroclaw-config.toml) to
+`~/.zeroclaw/config.toml`.
+
+### 3. Install the server
+
+```bash
+server/install-on-jetson.sh <user>@<jetson-ip> Europe/Rome   # your time zone
+```
+
+This downloads Qwen3-1.7B (~1.1 GB) and whisper `base.en` (~148 MB), starts
+everything, and adds cron entries that start it at boot and restart anything
+that stops. A random access token is created at `~/fire-companion/token`.
+
+### 4. Flash and configure the Fire
+
+```bash
+cd firmware && pio run -t upload
+cd .. && printf '{"server": "http://<jetson-ip>:8765", "jetson": "<user>@<jetson-ip>"}\n' > config.local.json
+python3 tools/fire-setup.py    # asks for your Wi-Fi name and password (hidden)
+```
+
+The Wi-Fi password goes straight to the Fire over USB and is stored only in the
+Fire's flash. The setup tool reads the token from the Jetson over SSH.
+
+### 5. Use it
+
+- Notes page: open `http://<jetson-ip>:8765/?t=<token>` once; a cookie keeps you
+  signed in.
+- Daily Markdown: `~/fire-notes/YYYY-MM-DD.md` on the Jetson (works with
+  Obsidian or Git sync).
+- Send an alert from any machine:
+
+```bash
+curl -H "X-Token: <token>" -d "Backup finished" http://<jetson-ip>:8765/api/notify
+```
+
+## How the Fire behaves
+
+| | On battery | On USB |
+|---|---|---|
+| Between uses | deep sleep; A or C wakes it | stays awake, screen off after 30 s |
+| Sync | every 30 min, plus at each reminder's time | every 2 min |
+| After the last button | sleeps after 15 s | — |
+
+LEDs: red recording a note, purple asking, blue uploading, green sent, amber
+reminder or offline.
+
+Serial commands (115200 baud) for setup and debugging: `ssid`, `pass`, `server`,
+`token`, `show`, `sync`, `mic` (4 s test recording with raw ADC stats), `reboot`.
+
+## Server API
+
+All `/api/*` calls need `X-Token: <token>`.
+
+| Method | Path | |
+|---|---|---|
+| POST | `/api/notes?kind=note\|ask&id=<id>&recorded=<epoch>` | body: `audio/x-ima-adpcm` (with `X-Sample-Rate`), `audio/wav`, or raw 16-bit PCM. `note` → 202, filed in the background. `ask` → 200 `{question, answer}` |
+| GET | `/api/sync` | `{now, utc_offset, reminders, messages, tasks}` |
+| POST | `/api/ack` | `{"messages": [ids], "reminders": [ids], "done": [ids]}` |
+| POST | `/api/notify` | plain-text body → alert for the Fire |
+| GET | `/health` | no token needed |
+
+Uploads are idempotent by `id`, so a retried upload isn't filed twice.
+
+## Performance notes
+
+Lessons from getting this to run well on a 2019 Jetson Nano:
+
+- **The agent's prompt was the bottleneck, not the model.** ZeroClaw sends
+  about 4,600 tokens of built-in prompt and tool definitions with every message.
+  The Nano reads about 10 tokens/s, so a single "hi" took **10.5 minutes**.
+  Turning off tools and adding `prompt_relay.py` (which swaps in a ~100-token
+  system prompt) brought it to **2–4 s**.
+- **Turn off Qwen3's thinking** (`enable_thinking: false`). Otherwise it spends
+  100–200 hidden tokens per reply.
+- **Strip ZeroClaw's timestamp prefix.** Small models answer worse with
+  `[2026-11-29 22:05:00 +00:00]` in front of the question.
+- **Whisper on 4 ARM cores:** greedy decoding (`-bs 1 -bo 1`) and an audio
+  context sized to the clip (`-ac`) are ~2.5× faster than the defaults, with
+  similar accuracy for short notes. Run one transcription at a time.
+- **0.6B vs 1.7B:** Qwen3-0.6B is faster but mostly echoes the question back and
+  gets basic facts wrong. 1.7B is the smallest that's useful.
+- **ESP32 I2S-ADC quirk:** in `I2S_MODE_ADC_BUILT_IN` the classic ESP32 really
+  samples at **~88 kHz**, whatever rate you ask for. The firmware averages every
+  5 samples (~17.6 kHz) and sends the measured rate; the server resamples to
+  16 kHz.
+- **IP5306 power chip:** set its "boost keep-on" bit, or the Fire switches
+  itself off at the low current of deep sleep and the buttons can't wake it.
+
+## Ideas / next steps
+
+- Test reminders and battery sleep/wake on the device; measure real battery life.
+- I²S digital microphone support.
+- Optional cloud model for questions, with ZeroClaw's tools re-enabled.
+- Desk mode dashboard on the Fire's screen when it's on USB.
+- Port to an ESP32-S3 board (faster neural-net code, better mic options).
