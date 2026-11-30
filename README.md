@@ -68,20 +68,57 @@ flowchart LR
 
 ## What the local model can and can't do
 
-Qwen3-1.7B on the Nano's CPU is a quick-answer helper, not an agent.
+Qwen3-1.7B on the Nano's CPU is a quick-answer helper with a few tools.
 
 **It's good at:** general facts up to its training data (~2024), simple maths and
 time arithmetic, cleaning up rambling speech into a to-do, small creative tasks
 (names, ideas), short explanations and advice.
 
-**It can't:** see files, run commands, browse the web, know recent events, or
-remember earlier questions. It has no tools, which keeps the prompt small enough
-for the Nano. It is usually right on facts but sometimes confidently wrong.
-Translation works best phrased as *"How do you say … in Italian?"*.
+**Tools it can use** (through ZeroClaw): `memory_store` / `memory_recall`
+("remember that…", "what was…?"), `web_fetch` (read a URL), `glob_search` /
+`file_read` (files in ZeroClaw's workspace). Shell, file writing and git are
+off.
 
-For real agent work (files, web, calendar), point ZeroClaw at a cloud model with
-an API key and re-enable its tools. Transcription and note filing can stay
-local.
+**It can't:** know recent events or do multi-step reasoning reliably. It is
+usually right on facts but sometimes confidently wrong. Translation works best
+phrased as *"How do you say … in Italian?"*. For harder questions, say
+**"Ask Claude …"** (needs an API key, see below).
+
+## The agent on a 4 GB Nano
+
+The Nano reads prompt tokens at ~13/s (~77 ms each), so **prompt length is the
+bottleneck**, not KV-cache memory (see
+[the research report](reports/Edge%20LLM%20agents%20on%20Jetson%20Nano.md)).
+ZeroClaw's own prompt with tools is ~4,600 tokens, about 6–8 minutes per message.
+`server/prompt_relay.py` sits between ZeroClaw and llama-server and fixes that:
+
+| | |
+|---|---|
+| **Fixed, compact prefix** | A short system prompt + 5 allow-listed tools with one-line descriptions and no parameter prose, sorted, byte-identical every time: ~660 tokens instead of ~4,600. |
+| **Prefix cached in RAM and on disk** | llama-server reuses the cached prefix for every request, including brand-new conversations. The relay saves it with `--slot-save-path` and restores it on start (0.1 s), and re-saves automatically when the tool set changes. |
+| **Validation in code** | Every tool call is checked (known tool, JSON arguments, required fields, types). Invalid → one retry at temperature 0 → Claude if configured → otherwise an honest "couldn't". Loose prompting plus code checks beats hard JSON grammars on small models. |
+| **Loop and size limits** | At most 3 tool rounds per question; tool results truncated to 1,200 characters. |
+| **Cleanup** | Qwen3 thinking off, ZeroClaw's timestamp prefix stripped, replies capped. |
+
+Before the model runs at all, `fire_server.py` has a **rules fast path**: "what
+time is it", "what's the date", "what are my tasks", "any reminders?" are answered
+from the clock or the database in ~1 ms, and "remind me…", "add…", "make a note…"
+spoken as a question are filed as notes.
+
+Measured on the Nano (Qwen3-1.7B Q4_0, CPU):
+
+| | Before | After |
+|---|---|---|
+| ZeroClaw with tools, per message | ~8–10 min | **8–10 s** (e.g. recall a saved fact via `memory_recall`) |
+| After restarting the model server | full prefix re-read | prefix restored from disk in **0.1 s** |
+| Time / tasks / reminders questions | 3–15 s via the model | **~1 ms** |
+
+**Optional: Claude for hard questions.** Put `ANTHROPIC_API_KEY=...` (and
+optionally `CLAUDE_MODEL=...`) in `~/fire-companion/local.env` on the Jetson and
+restart the relay. Then "Ask Claude …" goes to Claude, and tool calls the small
+model can't get right are escalated. Only the text of the question is sent;
+audio and notes stay local. (Raw HTTP, because the Nano's Python 3.6 can't run
+the Anthropic SDK. Not yet tested with a real key.)
 
 ## Hardware
 
@@ -93,7 +130,7 @@ local.
 
 **Battery.** The Fire's stock ~500 mAh battery is small, and a worn one may last
 under an hour under load (measure yours with `tools/battery-test`). The firmware
-deep-sleeps between uses and keeps Wi-Fi off except to upload and sync, so real
+light-sleeps between uses and keeps Wi-Fi off except to upload and sync, so real
 use should last far longer than continuous load. A 1500 mAh+ battery base is the
 biggest improvement you can make.
 
@@ -109,7 +146,7 @@ firmware/              M5Stack Fire firmware (PlatformIO, Arduino)
   src/adpcm.h            IMA ADPCM encoder (bit-identical to Python's audioop)
 server/                runs on the Jetson (Python 3.6+, standard library only)
   fire_server.py         HTTP API, transcription, filing, Markdown, web page
-  prompt_relay.py        slims ZeroClaw's requests for a small local model
+  prompt_relay.py        compact cached tool prefix, validation, retry, Claude escalation
   ensure-running.sh      starts llama-server, relay and server (cron, every 5 min)
   install-on-jetson.sh   copies everything and installs the cron entries
   test_classify.py       sample transcripts through the note classifier
@@ -120,7 +157,9 @@ tools/
   cross-build.sh         builds llama.cpp + whisper.cpp for the Nano
   battery-test/          firmware that measures the Fire's battery runtime
 docs/
-  zeroclaw-config.toml   the ZeroClaw config used (tools off, local model)
+  zeroclaw-config.toml   the ZeroClaw config used (local model, 5 tools)
+reports/
+  Edge LLM agents on Jetson Nano.md   research: KV cache, small models, runtimes, harness design
 ```
 
 ## Setup

@@ -283,6 +283,53 @@ def ask_agent(question):
     return answer
 
 
+# ---------------------------------------------------------------- rules fast path
+# Simple spoken commands are answered from the database or the clock, in
+# milliseconds, without the LLM. Anything else returns None and goes to the agent.
+
+FAST_TIME = re.compile(r"\b(what('?s| is) the time|what time is it|tell me the time)\b")
+FAST_DATE = re.compile(r"\b(what('?s| is) (the )?(date|day)( today)?|what day is (it|today)|today'?s date)\b")
+FAST_TASKS = re.compile(r"\b(what|which|list|show|read|tell me)\b.*\b(tasks?|to-?dos?|to do list)\b")
+FAST_REMINDERS = re.compile(r"\b(what|which|list|show|read|any|tell me)\b.*\breminders?\b")
+FAST_CAPTURE = re.compile(r"^(please\s+)?(remind me|set a reminder|reminder|add |make a note|note that|"
+                          r"take a note|remember to|i need to|todo|to do)")
+
+
+def quick_answer(question, recorded, note_id):
+    q = question.lower().strip(" .?!")
+    now = dt.datetime.now()
+    if FAST_TIME.search(q):
+        ans = "It's %s." % now.strftime("%H:%M")
+    elif FAST_DATE.search(q):
+        ans = "Today is %s %d %s." % (now.strftime("%A"), now.day, now.strftime("%B"))
+    elif FAST_REMINDERS.search(q):
+        with db() as con:
+            rows = con.execute("SELECT title, due FROM notes WHERE kind = 'reminder' AND done = 0 "
+                               "AND due >= ? ORDER BY due LIMIT 5", (time.time() - 60,)).fetchall()
+        ans = "No upcoming reminders." if not rows else "Reminders: " + "; ".join(
+            "%s at %s" % (r["title"], time.strftime("%a %H:%M", time.localtime(r["due"]))) for r in rows) + "."
+    elif FAST_TASKS.search(q):
+        with db() as con:
+            rows = con.execute("SELECT title FROM notes WHERE kind IN ('task','reminder') AND done = 0 "
+                               "ORDER BY COALESCE(due, recorded) LIMIT 6").fetchall()
+        ans = "No open tasks." if not rows else "%d open: %s." % (len(rows), "; ".join(r["title"] for r in rows))
+    elif FAST_CAPTURE.match(q):
+        # "remind me..." / "add ..." spoken as a question: file it like a note instead
+        kind, title, due = classify(question, recorded)
+        update_note(note_id, kind=kind, title=title, text=question, transcript=question, due=due)
+        if kind == "reminder":
+            ans = "Reminder set: %s, %s." % (title, time.strftime("%a %H:%M", time.localtime(due)))
+        else:
+            ans = "Saved as a %s: %s." % (kind, title)
+        log("fast path filed %s as %s" % (note_id[:8], kind))
+        return ans
+    else:
+        return None
+    update_note(note_id, transcript=question, text=question, title=question[:60], answer=ans)
+    log("fast path answered: %r" % ans[:80])
+    return ans
+
+
 # ---------------------------------------------------------------- processing
 
 def update_note(note_id, **fields):
@@ -496,6 +543,10 @@ class Handler(BaseHTTPRequestHandler):
         if not question:
             update_note(note_id, kind="empty", transcript="")
             return self.send_json(200, {"id": note_id, "question": "", "answer": "I didn't catch that."})
+        answer = quick_answer(question, recorded, note_id)
+        if answer is not None:  # handled by rules: no model needed
+            export_markdown(recorded)
+            return self.send_json(200, {"id": note_id, "question": question, "answer": answer})
         try:
             answer = ask_agent(question)
         except Exception as e:

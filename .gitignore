@@ -12,3 +12,6 @@ local.env
 token
 *.token
 .env
+
+# deep-research working notes
+research_notes/

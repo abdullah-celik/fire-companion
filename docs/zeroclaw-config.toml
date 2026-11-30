@@ -19,7 +19,7 @@ runtime_profile = "default"
 [risk_profiles]
 
 [risk_profiles.default]
-auto_approve = ["file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search", "image_info", "weather", "tool_search", "browser_open"]
+auto_approve = ["memory_store", "file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search", "image_info", "weather", "tool_search", "browser_open"]
 firejail_args = []
 workspace_only = true
 allowed_tools = []
@@ -28,7 +28,7 @@ always_ask = []
 forbidden_paths = ["/etc", "/root", "/home", "/usr", "/bin", "/sbin", "/lib", "/opt", "/boot", "/dev", "/proc", "/sys", "/var", "/tmp", "~/.ssh", "~/.gnupg", "~/.aws", "~/.config"]
 allowed_commands = ["git", "npm", "cargo", "ls", "cat", "grep", "find", "echo", "pwd", "wc", "head", "tail", "date", "df", "du", "uname", "uptime", "hostname", "python", "python3", "pip", "node", "free"]
 require_approval_for_medium_risk = true
-excluded_tools = ["content_search", "file_edit", "file_read", "file_write", "git_operations", "glob_search", "memory_forget", "memory_recall", "memory_store", "shell", "web_fetch"]
+excluded_tools = ["content_search", "file_edit", "file_write", "git_operations", "memory_forget", "shell"]
 block_high_risk_commands = true
 level = "supervised"
 shell_env_passthrough = []
@@ -44,9 +44,9 @@ tool_filter_groups = []
 strict_tool_parsing = false
 agentic = false
 shell_timeout_secs = 60
-max_tool_iterations = 0
+max_tool_iterations = 4
 max_actions_per_hour = 20
-deferred_builtin_tools = true
+deferred_builtin_tools = false
 max_delegation_depth = 0
 tool_call_dedup_exempt = []
 
