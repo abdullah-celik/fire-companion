@@ -15,8 +15,9 @@ running entirely on your own network with no cloud services.
 - **Notes** end up as Markdown files, one per day, and on a small web page.
 
 > Status: a working prototype. Recording, transcription, filing, questions,
-> alerts and the web page are tested on real hardware. Reminders firing and
-> battery sleep/wake are implemented but not yet tested on the device.
+> alerts, the web page, sleeping and waking on battery, and reminders waking
+> the Fire from sleep are all tested on real hardware. Battery life with this
+> firmware hasn't been measured yet.
 
 ## How it works
 
@@ -104,7 +105,7 @@ firmware.
 
 ```
 firmware/              M5Stack Fire firmware (PlatformIO, Arduino)
-  src/main.cpp           recording, flash queue, upload, sync, sleep, screens
+  src/main.cpp           UI loop, background network task, light sleep, event log
   src/adpcm.h            IMA ADPCM encoder (bit-identical to Python's audioop)
 server/                runs on the Jetson (Python 3.6+, standard library only)
   fire_server.py         HTTP API, transcription, filing, Markdown, web page
@@ -180,15 +181,27 @@ curl -H "X-Token: <token>" -d "Backup finished" http://<jetson-ip>:8765/api/noti
 
 | | On battery | On USB |
 |---|---|---|
-| Between uses | deep sleep; A or C wakes it | stays awake, screen off after 30 s |
-| Sync | every 30 min, plus at each reminder's time | every 2 min |
-| After the last button | sleeps after 15 s | — |
+| Between uses | light sleep; **any** button wakes it instantly (no reboot) | stays awake, screen off after 30 s |
+| Sync | every 30 min, 25 s after each note upload, and at each reminder's time | every 2 min |
+| After the last button | sleeps after 12 s | — |
+| Red power button | single press: restart; double press: power off | same |
 
-LEDs: red recording a note, purple asking, blue uploading, green sent, amber
-reminder or offline.
+The UI never waits on the network. Uploads, questions and syncs run in a
+background task on the ESP32's other core and report back through a queue,
+so buttons respond in a fraction of a second even while uploading.
 
-Serial commands (115200 baud) for setup and debugging: `ssid`, `pass`, `server`,
-`token`, `show`, `sync`, `mic` (4 s test recording with raw ADC stats), `reboot`.
+LEDs: red recording a note, purple asking, blue network busy, green sent,
+blinking amber for a reminder, amber when offline.
+
+**Event log.** The Fire keeps a log in its flash (`/log.txt`, newest ~12 KB):
+every boot with its reset reason (power-on, crash, watchdog, brownout), USB
+plug/unplug with battery level, sleep and wake, reminders, and Wi-Fi or upload
+failures. After a crash or brownout restart it also shows the reason on screen.
+A watchdog restarts the firmware if it ever hangs.
+
+Serial commands (115200 baud): `ssid`, `pass`, `server`, `token`, `show`,
+`sync`, `mic` (4 s test recording, uploaded as a note), `nap <secs>` (light-sleep
+test), `log`, `clearlog`, `reboot`.
 
 ## Server API
 
@@ -227,11 +240,20 @@ Lessons from getting this to run well on a 2019 Jetson Nano:
   5 samples (~17.6 kHz) and sends the measured rate; the server resamples to
   16 kHz.
 - **IP5306 power chip:** set its "boost keep-on" bit, or the Fire switches
-  itself off at the low current of deep sleep and the buttons can't wake it.
+  itself off at the low current of sleep and the buttons can't wake it.
+- **Light sleep beats deep sleep on the Fire.** The board's other parts (power
+  chip, LCD, LEDs) draw far more than the ESP32 itself, so deep sleep barely
+  saves power, while light sleep keeps everything in RAM and wakes in
+  milliseconds on any button. (On the classic ESP32, deep sleep can only wake
+  on one button, or on all of them pressed together.)
+- **A worn battery can lock up the flash chip.** Twice the Fire stopped booting
+  with `flash read err, 1000` in a loop, and only removing the battery base for
+  a full power-off fixed it. Unplugging USB from a weak battery can also reset
+  the board. Use a healthy battery.
 
 ## Ideas / next steps
 
-- Test reminders and battery sleep/wake on the device; measure real battery life.
+- Measure real battery life with this firmware (the event log has the data).
 - I²S digital microphone support.
 - Optional cloud model for questions, with ZeroClaw's tools re-enabled.
 - Desk mode dashboard on the Fire's screen when it's on USB.
