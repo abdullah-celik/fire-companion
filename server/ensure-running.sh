@@ -13,6 +13,10 @@ set -a; [ -f "$REL/local.env" ] && . "$REL/local.env"; set +a
 
 stamp() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
+# While testing other models/settings, `touch ~/fire-companion/maintenance` stops
+# this script from (re)starting anything.
+[ -f "$REL/maintenance" ] && exit 0
+
 if ! wget -q -T 5 -O /dev/null http://127.0.0.1:8080/health; then
   if pgrep -x llama-server > /dev/null; then
     stamp "llama-server running but not healthy yet (loading?)"

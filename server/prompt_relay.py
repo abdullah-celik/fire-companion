@@ -49,14 +49,17 @@ SYSTEM_PROMPT = (
 )
 
 SYSTEM_PROMPT_TOOLS = (
-    "You are Jetson, a small assistant on a Jetson Nano. Answers are shown on a tiny "
-    "screen: at most three short sentences, no preamble, don't repeat the question.\n"
+    "You are Jetson, a voice assistant that runs offline on a Jetson Nano at the user's "
+    "home, using the Qwen3-1.7B model, reached through an M5Stack Fire. Answers are shown "
+    "on a tiny screen: at most three short sentences, no preamble, don't repeat the question.\n"
     "Use a tool only when the request needs it:\n"
     "- memory_store: the user tells you something to remember.\n"
     "- memory_recall: the user asks about something they told you before.\n"
-    "- web_fetch: the user gives a web address to read.\n"
-    "- glob_search / file_read: the user asks about files in your workspace.\n"
+    "- web_search_tool: current events, or a place/company/site you need to look up.\n"
+    "- web_fetch: read a page when you have its full URL.\n"
+    "- glob_search / file_read: files in your own workspace on the Jetson.\n"
     "Otherwise answer directly. After a tool result, answer in plain words. "
+    "You can't see the user's computer, phone or desktop. "
     "If you can't do something, say so in one sentence. Never invent facts."
 )
 
@@ -67,7 +70,9 @@ ALLOWED_TOOLS = {
     "web_fetch": "Fetch a web page by URL and return its text.",
     "glob_search": "List workspace files matching a glob pattern.",
     "file_read": "Read a text file from the workspace.",
+    "web_search_tool": "Search the web; returns titles, URLs and snippets.",
 }
+MAX_HISTORY_TURNS = 3  # user turns kept from an ongoing conversation
 MAX_TOOL_RESULT_CHARS = 1200
 MAX_TOOL_ROUNDS = 3
 MAX_REPLY_TOKENS = 200
@@ -173,6 +178,13 @@ def rewrite(req):
                 and len(m["content"]) > MAX_TOOL_RESULT_CHARS:
             m["content"] = m["content"][:MAX_TOOL_RESULT_CHARS] + "\n[...truncated]"
         kept.append(m)
+
+    # Keep only the last few user turns of a conversation (and everything after
+    # them, so tool calls stay paired with their results): each extra token
+    # costs ~77 ms to read on the Nano.
+    user_idx = [i for i, m in enumerate(kept) if m.get("role") == "user"]
+    if len(user_idx) > MAX_HISTORY_TURNS:
+        kept = kept[user_idx[-MAX_HISTORY_TURNS]:]
 
     tools = compact_tools(req.get("tools"))
     if tools:

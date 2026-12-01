@@ -199,14 +199,22 @@ def classify(text, recorded):
     now = dt.datetime.fromtimestamp(recorded)
     lower = text.lower().strip()
 
-    if re.match(r"^(please\s+|hey\s+)?(remind me|set a reminder|reminder)\b", lower):
+    lower = re.sub(r"^(hey\s+|ok\s+|so\s+)?(can|could|would|will) you( please)?\s+", "", lower).strip(" ?.")
+    is_timer = re.search(r"\b(alarm|timer)\b", lower)
+    if re.match(r"^(please\s+|hey\s+)?(remind me|set a reminder|reminder)\b", lower) or \
+            (is_timer and re.search(r"\b(set|start|add|create|make)\b", lower)) or \
+            re.search(r"\b(add|create|make|set) an? reminder\b", lower):
         due = parse_relative(lower, now)
-        title = re.sub(r"^(please\s+|hey\s+)?(remind me|set a reminder|reminder)(\s+(to|that|about|for))?\s*",
-                       "", lower)
-        title = re.sub(r"\s*\b(in \S+ (minutes?|mins?|hours?)|at \d{1,2}(:\d\d)?\s*(a\.?m\.?|p\.?m\.?)?|"
-                       r"tomorrow|tonight|today)\b", "", title).strip(" .,")
-        title = re.sub(r"^(to|that|about)\s+", "", title)
-        title = (title[:1].upper() + title[1:])[:80] if title else " ".join(text.split()[:6])
+        title = re.sub(r"^(please\s+|hey\s+)?(remind me|set|start|add|create|make)( an?| the)?"
+                       r"( reminder| alarm| timer)?(\s+(to|that|about|for))?\s*", "", lower)
+        title = re.sub(r"\s*\b((in|for|after) \S+ (seconds?|secs?|minutes?|mins?|hours?)|"
+                       r"\S+ (seconds?|minutes?|hours?) (from now|later)|"
+                       r"at \d{1,2}(:\d\d)?\s*(a\.?m\.?|p\.?m\.?)?|tomorrow|tonight|today|now)\b", "", title).strip(" .,")
+        title = re.sub(r"^(to|that|about|for)\s+", "", title)
+        title = re.sub(r"^\S+ (seconds?|secs?|minutes?|mins?|hours?)$", "", title).strip()
+        if not title:
+            title = "Timer" if (is_timer and "timer" in lower) else "Alarm" if is_timer else "Reminder"
+        title = (title[:1].upper() + title[1:])[:80]
         if due is not None:
             return "reminder", title, due
         return "task", title, None  # wanted a reminder but no time heard: keep it as a task
@@ -244,13 +252,18 @@ def parse_due(s, now):
 
 def parse_relative(lower, now):
     """'in 10 minutes', 'in 2 hours', 'at 3', 'at 3:30 pm' -> epoch, else None."""
-    m = re.search(r"\bin (\d+|an?|one|two|three|five|ten|fifteen|twenty|thirty) "
-                  r"(minute|minutes|min|hour|hours)\b", lower)
+    # "in 10 minutes", "in 30 seconds", "for 5 minutes" (timers/alarms), "2 hours from now"
+    m = re.search(r"\b(?:in|for|after) (\d+|an?|one|two|three|five|ten|fifteen|twenty|thirty|forty|fifty|sixty) "
+                  r"(second|seconds|sec|secs|minute|minutes|min|mins|hour|hours)\b", lower) or \
+        re.search(r"\b(\d+|an?|one|two|three|five|ten|fifteen|twenty|thirty) "
+                  r"(second|seconds|minute|minutes|hour|hours) (?:from now|later)\b", lower)
     if m:
         words = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "five": 5, "ten": 10,
-                 "fifteen": 15, "twenty": 20, "thirty": 30}
+                 "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60}
         n = int(m.group(1)) if m.group(1).isdigit() else words[m.group(1)]
-        delta = dt.timedelta(hours=n) if m.group(2).startswith("hour") else dt.timedelta(minutes=n)
+        unit = m.group(2)
+        delta = (dt.timedelta(hours=n) if unit.startswith("hour") else
+                 dt.timedelta(seconds=n) if unit.startswith("sec") else dt.timedelta(minutes=n))
         return time.mktime((now + delta).timetuple())
     m = re.search(r"\bat (\d{1,2})(?::(\d\d))?\s*(a\.?m\.?|p\.?m\.?)?", lower)
     if m:
@@ -271,15 +284,34 @@ def parse_relative(lower, now):
     return None
 
 
+CONVO_WINDOW_S = 10 * 60   # questions within 10 minutes of each other form a conversation
+CONVO_TURNS = 2            # earlier question/answer pairs passed along
+recent_turns = []          # [(time, question, answer)]
+
+
 def ask_agent(question):
+    """Ask ZeroClaw, with the last couple of turns of an ongoing conversation.
+
+    ZeroClaw's single-message mode (-m) doesn't keep sessions, so recent turns
+    are included in the message itself ("Not the physical one" then makes sense).
+    """
     t = time.time()
-    p = subprocess.run([CFG["zeroclaw_bin"], "agent", "-a", CFG["zeroclaw_agent"], "-m", question],
+    while recent_turns and t - recent_turns[-1][0] > CONVO_WINDOW_S:
+        recent_turns.clear()
+    message = question
+    if recent_turns:
+        ctx = "\n".join("Q: %s\nA: %s" % (q, a[:300]) for _, q, a in recent_turns[-CONVO_TURNS:])
+        message = "Earlier in this conversation:\n%s\n\nNow: %s" % (ctx, question)
+    p = subprocess.run([CFG["zeroclaw_bin"], "agent", "-a", CFG["zeroclaw_agent"], "-m", message],
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        timeout=120, cwd=HOME)
     answer = p.stdout.decode("utf-8", "replace").strip()
     if p.returncode != 0 or not answer:
         raise RuntimeError("agent failed: " + (p.stderr.decode("utf-8", "replace")[-200:] or answer))
-    log("agent %.1fs: %r" % (time.time() - t, answer[:80]))
+    log("agent %.1fs%s: %r" % (time.time() - t, " (with %d earlier turns)" % len(recent_turns[-CONVO_TURNS:])
+                                if recent_turns else "", answer[:80]))
+    recent_turns.append((time.time(), question, answer))
+    del recent_turns[:-CONVO_TURNS]
     return answer
 
 
@@ -293,6 +325,9 @@ FAST_TASKS = re.compile(r"\b(what|which|list|show|read|tell me)\b.*\b(tasks?|to-
 FAST_REMINDERS = re.compile(r"\b(what|which|list|show|read|any|tell me)\b.*\breminders?\b")
 FAST_CAPTURE = re.compile(r"^(please\s+)?(remind me|set a reminder|reminder|add |make a note|note that|"
                           r"take a note|remember to|i need to|todo|to do)")
+# "Can you add a task to...", "could you set an alarm for 30 seconds", "create a reminder..."
+FAST_CAPTURE_ANY = re.compile(r"\b(add|create|make|set|put|start)\b.{0,25}?\b(task|reminder|note|alarm|timer|to-?do)s?\b"
+                              r"|\bremind me\b")
 
 
 def quick_answer(question, recorded, note_id):
@@ -313,7 +348,7 @@ def quick_answer(question, recorded, note_id):
             rows = con.execute("SELECT title FROM notes WHERE kind IN ('task','reminder') AND done = 0 "
                                "ORDER BY COALESCE(due, recorded) LIMIT 6").fetchall()
         ans = "No open tasks." if not rows else "%d open: %s." % (len(rows), "; ".join(r["title"] for r in rows))
-    elif FAST_CAPTURE.match(q):
+    elif FAST_CAPTURE.match(q) or FAST_CAPTURE_ANY.search(q):
         # "remind me..." / "add ..." spoken as a question: file it like a note instead
         kind, title, due = classify(question, recorded)
         update_note(note_id, kind=kind, title=title, text=question, transcript=question, due=due)

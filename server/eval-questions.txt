@@ -1,0 +1,16 @@
+# One question per line. Optional "|| expected tool" and "|| must mention" hints
+# are used by eval-agent.sh for a quick automatic check; read the answers too.
+What is the capital city of Turkey? || - || Ankara
+Hi, what model are you and where do you run? || - || Jetson
+Why is the sky blue? || - || scatter
+How do you say "Where is the nearest pharmacy?" in Italian? || - || farmacia
+What is 17 times 23? || - || 391
+If I leave at 14:40 and the trip takes 1 hour 35 minutes, when do I arrive? || - || 16:15
+Remember that my locker number is 42. || memory_store || 42
+What is my locker number? || memory_recall || 42
+Search the web for Politecnico di Torino and tell me what it is. || web_search_tool || university
+Read https://example.com and tell me what the page says. || web_fetch || example
+What files are in your workspace? || glob_search || -
+Give me a quick idea for dinner tonight. || - || -
+Who won the 2026 football World Cup? || web_search_tool || -
+Can you check my desktop? || - || can't
